@@ -110,8 +110,7 @@ level, not a prompt trick.
 A follow-up, broader survey (prompted by "are there other PRs we should
 adopt" and specifically "you're only looking at this from Mealie's
 angle — what about OpenWebUI") found the gateway also actively serves
-OpenWebUI (confirmed via its stored connection config pointing at
-`192.168.1.242:6880`), which has different, real needs: tool/function-
+OpenWebUI (configured as a gateway client), which has different, real needs: tool/function-
 calling reliability and newer-model support. Five more open PRs applied
 cleanly and address real (if not yet triggered) failure modes for that
 client. The same pattern surfaced again independently for Mealie itself
@@ -389,7 +388,7 @@ The key decisions were:
 
 3.  **Fix Undefined `env_vars` Variable:** The `rook_ceph_deploy_part2.yml` playbook failed because it referenced an undefined variable `env_vars`. This was corrected by replacing the reference with the proper `environment: { KUBECONFIG: ... }` block for `kubectl` commands.
 
-4.  **Stricter `config.yml` Logic:** The logic for enabling application deployments in `config.yml` was changed from `or` to `and`. This provides more granular control, requiring both the global stage flag (e.g., `cold_start_stage_3_install_applications`) and the individual application's manual flag (e.g., `manual_install_prometheus`) to be `true` for a deployment to run.
+4.  **Stricter `config.yml` Logic:** The logic for enabling application deployments in `config.yml` was changed from `or` to `and`. This provides more granular control, requiring both the global stage flag (e.g., `cold_start_stage_3_install_applications`) and the individual application's manual flag to be `true` for a deployment to run.
 
 #### Consequences
 
@@ -399,73 +398,6 @@ The key decisions were:
     -   The fixes for `localhost` delegation follow Ansible best practices.
 -   **Negative:**
     -   None. The changes corrected clear bugs and improved the automation's reliability.
-
-![accent-divider](images/accent-divider.svg)
-### ADR-004: Prometheus Stack Network Policy Configuration
-
-- **Status:** Implemented & Verified
-- **Date:** 2025-08-15
-
-#### Context
-The Prometheus monitoring stack deployment initially faced accessibility issues due to restrictive network policies. The default policies from kube-prometheus only allowed internal cluster communication, preventing external access to the Prometheus, Grafana, and Alertmanager UIs through their LoadBalancer services.
-
-#### Decision
-We implemented custom network policies in the Ansible deployment playbook to allow external access while maintaining security. The solution involved:
-
-1. Creating separate network policies for each component:
-   - Prometheus (port 9090)
-   - Grafana (port 3000)
-   - Alertmanager (port 9093)
-
-2. Using pod label selectors to precisely target each component:
-   ```yaml
-   podSelector:
-     matchLabels:
-       app.kubernetes.io/name: prometheus  # Similar for grafana and alertmanager
-   ```
-
-3. Allowing ingress traffic to specific ports while maintaining existing internal cluster communication rules.
-
-4. Integrating the network policy deployment into our Ansible playbook to ensure consistent application through our GitOps workflow.
-
-#### Consequences
-
-- **Positive:**
-  - All monitoring UIs are now accessible via their LoadBalancer IPs
-  - Security is maintained through specific port and pod targeting
-  - Configuration is version controlled and automated
-  - Solution integrates cleanly with our existing GitOps practices
-
-- **Negative:**
-  - None significant. The implementation follows best practices for network security while enabling required functionality.
-
-- **Next Steps:**
-  - Configure Grafana dashboards
-  - Set up alerting rules
-  - Configure external service monitoring
-
-#### Context
-
-After successfully configuring the Rook-Ceph NFS server and verifying its accessibility from a Linux client (`yoda.local`), all attempts to mount the NFS share from a macOS client failed. The error message on the macOS client was `rpc.gssapi.mechis.mech_gss_log_status: a gss_display_status() failed`, which misleadingly suggested a Kerberos or GSSAPI authentication issue, even though the server was configured for simple `AUTH_SYS`.
-
-#### Decision
-
-To diagnose the issue at a protocol level, a packet capture (`tcpdump`) was performed on the macOS client during a mount attempt. Analysis of the resulting `nfs_traffic.pcap` file in Wireshark revealed the true root cause.
-
-The macOS client initiated the connection using NFSv4.0. The Rook-Ceph Ganesha NFS server, which was expecting a v4.1+ session, responded to the client's initial request with an `NFS4ERR_MINOR_VERS_MISMATCH` error. This error indicates a fundamental incompatibility between the specific minor version of the NFSv4 protocol implemented by the macOS client and the one implemented by the NFS-Ganesha server in this version of Rook-Ceph.
-
-Since this is a protocol-level incompatibility and not a configuration error on our part, no further configuration changes on the server can resolve it. The decision is to accept this as a known limitation of the current setup.
-
-#### Consequences
-
--   **Positive:**
-    -   The root cause of the mount failure is definitively identified and understood.
-    -   Prevents future time wasted on debugging this specific client-server combination.
-    -   The NFS service remains fully functional and accessible for compatible clients (e.g., Linux).
-
--   **Negative:**
-    -   The NFS share cannot be used by macOS clients in its current state.
-    -   Future workarounds might involve using a different file sharing protocol for macOS (like Samba) or waiting for future updates to either the macOS client or the NFS-Ganesha server that might resolve the version mismatch.
 
 ![accent-divider](images/accent-divider.svg)
 ### ADR-009: Migrate from K8up to Velero for Kubernetes Backup/Restore
@@ -524,9 +456,29 @@ See `.memory_bank/k8up_failure_analysis.md` for detailed technical analysis of K
 - **Status:** Implemented & Verified
 - **Date:** 2025-08-11
 
+#### Context
+
+After successfully configuring the Rook-Ceph NFS server and verifying its accessibility from a Linux client (`yoda.local`), all attempts to mount the NFS share from a macOS client failed. The error message on the macOS client was `rpc.gssapi.mechis.mech_gss_log_status: a gss_display_status() failed`, which misleadingly suggested a Kerberos or GSSAPI authentication issue, even though the server was configured for simple `AUTH_SYS`.
+
 #### Decision
 
-We adopted Nextcloud to serve media to the media player instead on using NFS.
+To diagnose the issue at a protocol level, a packet capture (`tcpdump`) was performed on the macOS client during a mount attempt. Analysis of the resulting `nfs_traffic.pcap` file in Wireshark revealed the true root cause.
+
+The macOS client initiated the connection using NFSv4.0. The Rook-Ceph Ganesha NFS server, which was expecting a v4.1+ session, responded to the client's initial request with an `NFS4ERR_MINOR_VERS_MISMATCH` error. This error indicates a fundamental incompatibility between the specific minor version of the NFSv4 protocol implemented by the macOS client and the one implemented by the NFS-Ganesha server in this version of Rook-Ceph.
+
+Since this is a protocol-level incompatibility and not a configuration error on our part, no further configuration changes on the server can resolve it. The decision is to accept this as a known limitation of the current setup. Nextcloud now serves media to macOS clients instead of NFS.
+
+#### Consequences
+
+-   **Positive:**
+    -   The root cause of the mount failure is definitively identified and understood.
+    -   Prevents future time wasted on debugging this specific client-server combination.
+    -   The NFS service remains fully functional and accessible for compatible clients (e.g., Linux).
+
+-   **Negative:**
+    -   The NFS share cannot be used by macOS clients in its current state.
+    -   Future workarounds might involve using a different file sharing protocol for macOS (like Samba) or waiting for future updates to either the macOS client or the NFS-Ganesha server that might resolve the version mismatch.
+
 
 ![accent-divider](images/accent-divider.svg)
 ### ADR-002: MetalLB Webhook and ArgoCD Configuration
